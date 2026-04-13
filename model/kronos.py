@@ -1,13 +1,28 @@
+import json
 import numpy as np
 import pandas as pd
 import torch
-from huggingface_hub import PyTorchModelHubMixin
+from huggingface_hub import PyTorchModelHubMixin, hf_hub_download
+from safetensors.torch import load_file
 import sys
 
 from tqdm import trange
 
 sys.path.append("../")
 from model.module import *
+
+
+def _load_kronos_from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+    """Compatible from_pretrained that reads config.json and loads safetensors weights."""
+    config_path = hf_hub_download(pretrained_model_name_or_path, "config.json")
+    with open(config_path) as f:
+        config = json.load(f)
+    config.update(kwargs)
+    instance = cls(**config)
+    weights_path = hf_hub_download(pretrained_model_name_or_path, "model.safetensors")
+    weights = load_file(weights_path)
+    instance.load_state_dict(weights, strict=False)
+    return instance
 
 
 class KronosTokenizer(nn.Module, PyTorchModelHubMixin):
@@ -176,6 +191,10 @@ class KronosTokenizer(nn.Module, PyTorchModelHubMixin):
         z = self.head(z)
         return z
 
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+        return _load_kronos_from_pretrained(cls, pretrained_model_name_or_path, **kwargs)
+
 
 class Kronos(nn.Module, PyTorchModelHubMixin):
     """
@@ -326,6 +345,10 @@ class Kronos(nn.Module, PyTorchModelHubMixin):
         sibling_embed = self.embedding.emb_s1(s1_ids)
         x2 = self.dep_layer(context, sibling_embed, key_padding_mask=padding_mask)
         return self.head.cond_forward(x2)
+
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+        return _load_kronos_from_pretrained(cls, pretrained_model_name_or_path, **kwargs)
 
 
 def top_k_top_p_filtering(

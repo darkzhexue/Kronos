@@ -19,7 +19,7 @@ try:
     MODEL_AVAILABLE = True
 except ImportError:
     MODEL_AVAILABLE = False
-    print("Warning: Kronos model cannot be imported, will use simulated data for demonstration")
+    print("警告：无法导入 Kronos 模型，将使用模拟数据进行演示")
 
 app = Flask(__name__)
 CORS(app)
@@ -37,7 +37,7 @@ AVAILABLE_MODELS = {
         'tokenizer_id': 'NeoQuasar/Kronos-Tokenizer-2k',
         'context_length': 2048,
         'params': '4.1M',
-        'description': 'Lightweight model, suitable for fast prediction'
+        'description': '轻量模型，适合快速预测'
     },
     'kronos-small': {
         'name': 'Kronos-small',
@@ -45,7 +45,7 @@ AVAILABLE_MODELS = {
         'tokenizer_id': 'NeoQuasar/Kronos-Tokenizer-base',
         'context_length': 512,
         'params': '24.7M',
-        'description': 'Small model, balanced performance and speed'
+        'description': '小型模型，性能与速度均衡'
     },
     'kronos-base': {
         'name': 'Kronos-base',
@@ -53,7 +53,7 @@ AVAILABLE_MODELS = {
         'tokenizer_id': 'NeoQuasar/Kronos-Tokenizer-base',
         'context_length': 512,
         'params': '102.3M',
-        'description': 'Base model, provides better prediction quality'
+        'description': '基础模型，预测质量更高'
     }
 }
 
@@ -83,12 +83,12 @@ def load_data_file(file_path):
         elif file_path.endswith('.feather'):
             df = pd.read_feather(file_path)
         else:
-            return None, "Unsupported file format"
+            return None, "不支持的文件格式"
         
         # Check required columns
         required_cols = ['open', 'high', 'low', 'close']
         if not all(col in df.columns for col in required_cols):
-            return None, f"Missing required columns: {required_cols}"
+            return None, f"缺少必要列: {required_cols}"
         
         # Process timestamp column
         if 'timestamps' in df.columns:
@@ -120,7 +120,7 @@ def load_data_file(file_path):
         return df, None
         
     except Exception as e:
-        return None, f"Failed to load file: {str(e)}"
+        return None, f"加载文件失败: {str(e)}"
 
 def save_prediction_results(file_path, prediction_type, prediction_results, actual_data, input_data, prediction_params):
     """Save prediction results to file"""
@@ -199,12 +199,47 @@ def save_prediction_results(file_path, prediction_type, prediction_results, actu
         with open(filepath, 'w', encoding='utf-8') as f:
             json.dump(save_data, f, indent=2, ensure_ascii=False)
         
-        print(f"Prediction results saved to: {filepath}")
+        print(f"预测结果已保存至: {filepath}")
         return filepath
-        
+
     except Exception as e:
-        print(f"Failed to save prediction results: {e}")
+        print(f"保存预测结果失败: {e}")
         return None
+
+def _to_plotly_list(values):
+    """Convert pandas/numpy containers into plain JSON-friendly Python values."""
+    if isinstance(values, (pd.Series, pd.Index)):
+        values = values.tolist()
+    elif isinstance(values, np.ndarray):
+        values = values.tolist()
+    elif isinstance(values, range):
+        values = list(values)
+    elif not isinstance(values, list):
+        values = list(values)
+
+    normalized = []
+    for value in values:
+        if isinstance(value, pd.Timestamp):
+            normalized.append(value.to_pydatetime())
+        elif isinstance(value, np.datetime64):
+            normalized.append(pd.Timestamp(value).to_pydatetime())
+        elif isinstance(value, (np.integer, np.floating)):
+            normalized.append(value.item())
+        else:
+            normalized.append(value)
+    return normalized
+
+def _resolve_chart_x(frame, fallback_start=0):
+    """Prefer explicit timestamps; otherwise fall back to the DataFrame index."""
+    if frame is None or len(frame) == 0:
+        return []
+    if 'timestamps' in frame.columns:
+        return _to_plotly_list(frame['timestamps'])
+
+    index = frame.index
+    if isinstance(index, pd.RangeIndex):
+        return _to_plotly_list(range(fallback_start, fallback_start + len(frame)))
+    return _to_plotly_list(index)
 
 def create_prediction_chart(df, pred_df, lookback, pred_len, actual_df=None, historical_start_idx=0):
     """Create prediction chart"""
@@ -222,101 +257,89 @@ def create_prediction_chart(df, pred_df, lookback, pred_len, actual_df=None, his
     
     # Create chart
     fig = go.Figure()
+    historical_x = _resolve_chart_x(historical_df, fallback_start=historical_start_idx)
     
     # Add historical data (candlestick chart)
     fig.add_trace(go.Candlestick(
-        x=historical_df['timestamps'] if 'timestamps' in historical_df.columns else historical_df.index,
-        open=historical_df['open'],
-        high=historical_df['high'],
-        low=historical_df['low'],
-        close=historical_df['close'],
-        name='Historical Data (400 data points)',
+        x=historical_x,
+        open=_to_plotly_list(historical_df['open']),
+        high=_to_plotly_list(historical_df['high']),
+        low=_to_plotly_list(historical_df['low']),
+        close=_to_plotly_list(historical_df['close']),
+        name='历史数据',
         increasing_line_color='#26A69A',
         decreasing_line_color='#EF5350'
     ))
     
     # Add prediction data (candlestick chart)
+    pred_x = []
     if pred_df is not None and len(pred_df) > 0:
-        # Calculate prediction data timestamps - ensure continuity with historical data
-        if 'timestamps' in df.columns and len(historical_df) > 0:
-            # Start from the last timestamp of historical data, create prediction timestamps with the same time interval
-            last_timestamp = historical_df['timestamps'].iloc[-1]
-            time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0] if len(df) > 1 else pd.Timedelta(hours=1)
-            
-            pred_timestamps = pd.date_range(
-                start=last_timestamp + time_diff,
-                periods=len(pred_df),
-                freq=time_diff
-            )
-        else:
-            # If no timestamps, use index
-            pred_timestamps = range(len(historical_df), len(historical_df) + len(pred_df))
-        
+        pred_x = _resolve_chart_x(pred_df, fallback_start=historical_start_idx + len(historical_df))
         fig.add_trace(go.Candlestick(
-            x=pred_timestamps,
-            open=pred_df['open'],
-            high=pred_df['high'],
-            low=pred_df['low'],
-            close=pred_df['close'],
-            name='Prediction Data (120 data points)',
+            x=pred_x,
+            open=_to_plotly_list(pred_df['open']),
+            high=_to_plotly_list(pred_df['high']),
+            low=_to_plotly_list(pred_df['low']),
+            close=_to_plotly_list(pred_df['close']),
+            name='预测数据',
             increasing_line_color='#66BB6A',
             decreasing_line_color='#FF7043'
         ))
     
     # Add actual data for comparison (if exists)
+    actual_x = []
     if actual_df is not None and len(actual_df) > 0:
-        # Actual data should be in the same time period as prediction data
-        if 'timestamps' in df.columns:
-            # Actual data should use the same timestamps as prediction data to ensure time alignment
-            if 'pred_timestamps' in locals():
-                actual_timestamps = pred_timestamps
-            else:
-                # If no prediction timestamps, calculate from the last timestamp of historical data
-                if len(historical_df) > 0:
-                    last_timestamp = historical_df['timestamps'].iloc[-1]
-                    time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0] if len(df) > 1 else pd.Timedelta(hours=1)
-                    actual_timestamps = pd.date_range(
-                        start=last_timestamp + time_diff,
-                        periods=len(actual_df),
-                        freq=time_diff
-                    )
-                else:
-                    actual_timestamps = range(len(historical_df), len(historical_df) + len(actual_df))
-        else:
-            actual_timestamps = range(len(historical_df), len(historical_df) + len(actual_df))
-        
+        actual_x = _resolve_chart_x(actual_df, fallback_start=historical_start_idx + len(historical_df))
         fig.add_trace(go.Candlestick(
-            x=actual_timestamps,
-            open=actual_df['open'],
-            high=actual_df['high'],
-            low=actual_df['low'],
-            close=actual_df['close'],
-            name='Actual Data (120 data points)',
+            x=actual_x,
+            open=_to_plotly_list(actual_df['open']),
+            high=_to_plotly_list(actual_df['high']),
+            low=_to_plotly_list(actual_df['low']),
+            close=_to_plotly_list(actual_df['close']),
+            name='实际数据',
             increasing_line_color='#FF9800',
             decreasing_line_color='#F44336'
         ))
     
     # Update layout
     fig.update_layout(
-        title='Kronos Financial Prediction Results - 400 Historical Points + 120 Prediction Points vs 120 Actual Points',
-        xaxis_title='Time',
-        yaxis_title='Price',
+        title='Kronos 金融预测结果',
+        xaxis_title='时间',
+        yaxis_title='价格',
         template='plotly_white',
         height=600,
-        showlegend=True
+        showlegend=True,
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=60, r=30, t=60, b=40)
     )
-    
+
+    # Calculate Y-axis range from all visible data
+    all_highs = []
+    all_lows = []
+    if len(historical_df) > 0:
+        all_highs.extend(historical_df['high'].tolist())
+        all_lows.extend(historical_df['low'].tolist())
+    if pred_df is not None and len(pred_df) > 0:
+        all_highs.extend(pred_df['high'].tolist())
+        all_lows.extend(pred_df['low'].tolist())
+    if actual_df is not None and len(actual_df) > 0:
+        all_highs.extend(actual_df['high'].tolist())
+        all_lows.extend(actual_df['low'].tolist())
+
+    if all_highs and all_lows:
+        y_min = min(all_lows)
+        y_max = max(all_highs)
+        y_margin = (y_max - y_min) * 0.05 if y_max > y_min else y_max * 0.01
+        fig.update_yaxes(
+            range=[y_min - y_margin, y_max + y_margin],
+            tickformat='.2f',
+            autorange=False
+        )
+
     # Ensure x-axis time continuity
     if 'timestamps' in historical_df.columns:
-        # Get all timestamps and sort them
-        all_timestamps = []
-        if len(historical_df) > 0:
-            all_timestamps.extend(historical_df['timestamps'])
-        if 'pred_timestamps' in locals():
-            all_timestamps.extend(pred_timestamps)
-        if 'actual_timestamps' in locals():
-            all_timestamps.extend(actual_timestamps)
-        
+        all_timestamps = historical_x + pred_x + actual_x
+
         if all_timestamps:
             all_timestamps = sorted(all_timestamps)
             fig.update_xaxes(
@@ -346,37 +369,35 @@ def load_data():
         file_path = data.get('file_path')
         
         if not file_path:
-            return jsonify({'error': 'File path cannot be empty'}), 400
-        
+            return jsonify({'error': '文件路径不能为空'}), 400
+
         df, error = load_data_file(file_path)
         if error:
             return jsonify({'error': error}), 400
-        
-        # Detect data time frequency
+
+        # 检测数据时间频率
         def detect_timeframe(df):
             if len(df) < 2:
-                return "Unknown"
-            
+                return "未知"
+
             time_diffs = []
-            for i in range(1, min(10, len(df))):  # Check first 10 time differences
+            for i in range(1, min(10, len(df))):
                 diff = df['timestamps'].iloc[i] - df['timestamps'].iloc[i-1]
                 time_diffs.append(diff)
-            
+
             if not time_diffs:
-                return "Unknown"
-            
-            # Calculate average time difference
+                return "未知"
+
             avg_diff = sum(time_diffs, pd.Timedelta(0)) / len(time_diffs)
-            
-            # Convert to readable format
+
             if avg_diff < pd.Timedelta(minutes=1):
-                return f"{avg_diff.total_seconds():.0f} seconds"
+                return f"{avg_diff.total_seconds():.0f} 秒"
             elif avg_diff < pd.Timedelta(hours=1):
-                return f"{avg_diff.total_seconds() / 60:.0f} minutes"
+                return f"{avg_diff.total_seconds() / 60:.0f} 分钟"
             elif avg_diff < pd.Timedelta(days=1):
-                return f"{avg_diff.total_seconds() / 3600:.0f} hours"
+                return f"{avg_diff.total_seconds() / 3600:.0f} 小时"
             else:
-                return f"{avg_diff.days} days"
+                return f"{avg_diff.days} 天"
         
         # Return data information
         data_info = {
@@ -391,15 +412,15 @@ def load_data():
             'prediction_columns': ['open', 'high', 'low', 'close'] + (['volume'] if 'volume' in df.columns else []),
             'timeframe': detect_timeframe(df)
         }
-        
+
         return jsonify({
             'success': True,
             'data_info': data_info,
-            'message': f'Successfully loaded data, total {len(df)} rows'
+            'message': f'数据加载成功，共 {len(df)} 行'
         })
-        
+
     except Exception as e:
-        return jsonify({'error': f'Failed to load data: {str(e)}'}), 500
+        return jsonify({'error': f'加载数据失败: {str(e)}'}), 500
 
 @app.route('/api/predict', methods=['POST'])
 def predict():
@@ -416,15 +437,15 @@ def predict():
         sample_count = int(data.get('sample_count', 1))
         
         if not file_path:
-            return jsonify({'error': 'File path cannot be empty'}), 400
-        
-        # Load data
+            return jsonify({'error': '文件路径不能为空'}), 400
+
+        # 加载数据
         df, error = load_data_file(file_path)
         if error:
             return jsonify({'error': error}), 400
-        
+
         if len(df) < lookback:
-            return jsonify({'error': f'Insufficient data length, need at least {lookback} rows'}), 400
+            return jsonify({'error': f'数据长度不足，至少需要 {lookback} 行'}), 400
         
         # Perform prediction
         if MODEL_AVAILABLE and predictor is not None:
@@ -446,29 +467,24 @@ def predict():
                     mask = df['timestamps'] >= start_dt
                     time_range_df = df[mask]
                     
-                    # Ensure sufficient data: lookback + pred_len
                     if len(time_range_df) < lookback + pred_len:
-                        return jsonify({'error': f'Insufficient data from start time {start_dt.strftime("%Y-%m-%d %H:%M")}, need at least {lookback + pred_len} data points, currently only {len(time_range_df)} available'}), 400
-                    
-                    # Use first lookback data points within selected window for prediction
+                        return jsonify({'error': f'从 {start_dt.strftime("%Y-%m-%d %H:%M")} 开始的数据不足，至少需要 {lookback + pred_len} 个数据点，当前仅有 {len(time_range_df)} 个'}), 400
+
                     x_df = time_range_df.iloc[:lookback][required_cols]
                     x_timestamp = time_range_df.iloc[:lookback]['timestamps']
-                    
-                    # Use last pred_len data points within selected window as actual values
+
                     y_timestamp = time_range_df.iloc[lookback:lookback+pred_len]['timestamps']
-                    
-                    # Calculate actual time period length
+
                     start_timestamp = time_range_df['timestamps'].iloc[0]
                     end_timestamp = time_range_df['timestamps'].iloc[lookback+pred_len-1]
                     time_span = end_timestamp - start_timestamp
-                    
-                    prediction_type = f"Kronos model prediction (within selected window: first {lookback} data points for prediction, last {pred_len} data points for comparison, time span: {time_span})"
+
+                    prediction_type = f"Kronos 模型预测（选定窗口：前 {lookback} 个数据点用于预测，后 {pred_len} 个用于对比，时间跨度：{time_span}）"
                 else:
-                    # Use latest data
                     x_df = df.iloc[:lookback][required_cols]
                     x_timestamp = df.iloc[:lookback]['timestamps']
                     y_timestamp = df.iloc[lookback:lookback+pred_len]['timestamps']
-                    prediction_type = "Kronos model prediction (latest data)"
+                    prediction_type = "Kronos 模型预测（最新数据）"
                 
                 # Ensure timestamps are Series format, not DatetimeIndex, to avoid .dt attribute error in Kronos model
                 if isinstance(x_timestamp, pd.DatetimeIndex):
@@ -487,9 +503,9 @@ def predict():
                 )
                 
             except Exception as e:
-                return jsonify({'error': f'Kronos model prediction failed: {str(e)}'}), 500
+                return jsonify({'error': f'Kronos 模型预测失败: {str(e)}'}), 500
         else:
-            return jsonify({'error': 'Kronos model not loaded, please load model first'}), 400
+            return jsonify({'error': 'Kronos 模型未加载，请先加载模型'}), 400
         
         # Prepare actual data for comparison (if exists)
         actual_data = []
@@ -547,41 +563,12 @@ def predict():
         
         chart_json = create_prediction_chart(df, pred_df, lookback, pred_len, actual_df, historical_start_idx)
         
-        # Prepare prediction result data - fix timestamp calculation logic
-        if 'timestamps' in df.columns:
-            if start_date:
-                # Custom time period: use selected window data to calculate timestamps
-                start_dt = pd.to_datetime(start_date)
-                mask = df['timestamps'] >= start_dt
-                time_range_df = df[mask]
-                
-                if len(time_range_df) >= lookback:
-                    # Calculate prediction timestamps starting from last time point of selected window
-                    last_timestamp = time_range_df['timestamps'].iloc[lookback-1]
-                    time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0]
-                    future_timestamps = pd.date_range(
-                        start=last_timestamp + time_diff,
-                        periods=pred_len,
-                        freq=time_diff
-                    )
-                else:
-                    future_timestamps = []
-            else:
-                # Latest data: calculate from last time point of entire data file
-                last_timestamp = df['timestamps'].iloc[-1]
-                time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0]
-                future_timestamps = pd.date_range(
-                    start=last_timestamp + time_diff,
-                    periods=pred_len,
-                    freq=time_diff
-                )
-        else:
-            future_timestamps = range(len(df), len(df) + pred_len)
+        future_timestamps = _to_plotly_list(pred_df.index)
         
         prediction_results = []
         for i, (_, row) in enumerate(pred_df.iterrows()):
             prediction_results.append({
-                'timestamp': future_timestamps[i].isoformat() if i < len(future_timestamps) else f"T{i}",
+                'timestamp': future_timestamps[i].isoformat() if i < len(future_timestamps) and hasattr(future_timestamps[i], 'isoformat') else (future_timestamps[i] if i < len(future_timestamps) else f"T{i}"),
                 'open': float(row['open']),
                 'high': float(row['high']),
                 'low': float(row['low']),
@@ -608,8 +595,8 @@ def predict():
                 }
             )
         except Exception as e:
-            print(f"Failed to save prediction results: {e}")
-        
+            print(f"保存预测结果失败: {e}")
+
         return jsonify({
             'success': True,
             'prediction_type': prediction_type,
@@ -617,11 +604,11 @@ def predict():
             'prediction_results': prediction_results,
             'actual_data': actual_data,
             'has_comparison': len(actual_data) > 0,
-            'message': f'Prediction completed, generated {pred_len} prediction points' + (f', including {len(actual_data)} actual data points for comparison' if len(actual_data) > 0 else '')
+            'message': f'预测完成，生成 {pred_len} 个预测点' + (f'，包含 {len(actual_data)} 个实际数据点用于对比' if len(actual_data) > 0 else '')
         })
-        
+
     except Exception as e:
-        return jsonify({'error': f'Prediction failed: {str(e)}'}), 500
+        return jsonify({'error': f'预测失败: {str(e)}'}), 500
 
 @app.route('/api/load-model', methods=['POST'])
 def load_model():
@@ -630,27 +617,27 @@ def load_model():
     
     try:
         if not MODEL_AVAILABLE:
-            return jsonify({'error': 'Kronos model library not available'}), 400
-        
+            return jsonify({'error': 'Kronos 模型库不可用'}), 400
+
         data = request.get_json()
         model_key = data.get('model_key', 'kronos-small')
         device = data.get('device', 'cpu')
-        
+
         if model_key not in AVAILABLE_MODELS:
-            return jsonify({'error': f'Unsupported model: {model_key}'}), 400
-        
+            return jsonify({'error': f'不支持的模型: {model_key}'}), 400
+
         model_config = AVAILABLE_MODELS[model_key]
-        
-        # Load tokenizer and model
+
+        # 加载分词器和模型
         tokenizer = KronosTokenizer.from_pretrained(model_config['tokenizer_id'])
         model = Kronos.from_pretrained(model_config['model_id'])
-        
-        # Create predictor
+
+        # 创建预测器
         predictor = KronosPredictor(model, tokenizer, device=device, max_context=model_config['context_length'])
-        
+
         return jsonify({
             'success': True,
-            'message': f'Model loaded successfully: {model_config["name"]} ({model_config["params"]}) on {device}',
+            'message': f'模型加载成功: {model_config["name"]}（{model_config["params"]}）运行于 {device}',
             'model_info': {
                 'name': model_config['name'],
                 'params': model_config['params'],
@@ -658,9 +645,9 @@ def load_model():
                 'description': model_config['description']
             }
         })
-        
+
     except Exception as e:
-        return jsonify({'error': f'Model loading failed: {str(e)}'}), 500
+        return jsonify({'error': f'模型加载失败: {str(e)}'}), 500
 
 @app.route('/api/available-models')
 def get_available_models():
@@ -678,7 +665,7 @@ def get_model_status():
             return jsonify({
                 'available': True,
                 'loaded': True,
-                'message': 'Kronos model loaded and available',
+                'message': 'Kronos 模型已加载可用',
                 'current_model': {
                     'name': predictor.model.__class__.__name__,
                     'device': str(next(predictor.model.parameters()).device)
@@ -688,21 +675,21 @@ def get_model_status():
             return jsonify({
                 'available': True,
                 'loaded': False,
-                'message': 'Kronos model available but not loaded'
+                'message': 'Kronos 模型可用但未加载'
             })
     else:
         return jsonify({
             'available': False,
             'loaded': False,
-            'message': 'Kronos model library not available, please install related dependencies'
+            'message': 'Kronos 模型库不可用，请安装相关依赖'
         })
 
 if __name__ == '__main__':
-    print("Starting Kronos Web UI...")
-    print(f"Model availability: {MODEL_AVAILABLE}")
+    print("启动 Kronos Web UI...")
+    print(f"模型可用性: {MODEL_AVAILABLE}")
     if MODEL_AVAILABLE:
-        print("Tip: You can load Kronos model through /api/load-model endpoint")
+        print("提示: 可通过 /api/load-model 端点加载 Kronos 模型")
     else:
-        print("Tip: Will use simulated data for demonstration")
-    
+        print("提示: 将使用模拟数据进行演示")
+
     app.run(debug=True, host='0.0.0.0', port=7070)
